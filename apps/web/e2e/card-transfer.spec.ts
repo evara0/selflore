@@ -31,24 +31,20 @@ test('真实接口导入导出及三种宽度视觉证据', async ({ page, baseU
     await panel.screenshot({ path: path.join(capture, `${width}-initial.png`) })
     const invalid = JSON.parse(example.toString())
     invalid.cards[0].answer_md = ''
-    await page
-      .getByLabel('JSON或ZIP文件')
-      .setInputFiles({
-        name: '无效内容_需要检查字段路径_长文件名.json',
-        mimeType: 'application/json',
-        buffer: Buffer.from(JSON.stringify(invalid)),
-      })
+    await page.getByLabel('JSON或ZIP文件').setInputFiles({
+      name: '无效内容_需要检查字段路径_长文件名.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(invalid)),
+    })
     await page.getByRole('button', { name: '预检文件', exact: true }).click()
     await expect(panel.getByRole('alert')).toBeVisible()
     await expect(page.getByRole('button', { name: '确认导入新卡片' })).toBeDisabled()
     await panel.screenshot({ path: path.join(capture, `${width}-error.png`) })
-    await page
-      .getByLabel('JSON或ZIP文件')
-      .setInputFiles({
-        name: 'AI生成内容_包含六种卡片形式_完整示例.json',
-        mimeType: 'application/json',
-        buffer: example,
-      })
+    await page.getByLabel('JSON或ZIP文件').setInputFiles({
+      name: 'AI生成内容_包含六种卡片形式_完整示例.json',
+      mimeType: 'application/json',
+      buffer: example,
+    })
     await page.getByRole('button', { name: '预检文件', exact: true }).click()
     await expect(panel.getByText(/预检内容：6 张卡片/)).toBeVisible()
     await panel.screenshot({ path: path.join(capture, `${width}-preview.png`) })
