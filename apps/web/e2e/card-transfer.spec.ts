@@ -6,8 +6,11 @@ test('真实接口导入导出及三种宽度视觉证据', async ({ page, baseU
   test.setTimeout(120000)
   if (process.env.SELFLORE_TEST_ISOLATED !== '1' || baseURL !== 'http://127.0.0.1:24568')
     throw new Error('仅允许显式隔离本机24568环境')
-  const capture = path.resolve('../../.cache/frontend-visual-review/card-json-transfer')
+  const capture = path.resolve(
+    `../../.cache/frontend-visual-review/collection-import-${Date.now()}`,
+  )
   await mkdir(capture, { recursive: true })
+  console.log(capture, page.context().browser()?.version())
   const username = `transfer_${Date.now()}`
   const password = 'long-transfer-browser-password-123'
   const headers = { Origin: baseURL }
@@ -26,7 +29,7 @@ test('真实接口导入导出及三种宽度视觉证据', async ({ page, baseU
   const panel = page.getByRole('region', { name: '卡片导入导出' })
   await expect(panel).toBeVisible()
   for (const width of [320, 390, 1280]) {
-    await page.setViewportSize({ width, height: 900 })
+    await page.setViewportSize({ width, height: width === 1280 ? 900 : 844 })
     await page.evaluate(() => document.fonts.ready)
     await panel.screenshot({ path: path.join(capture, `${width}-initial.png`) })
     const invalid = JSON.parse(example.toString())
@@ -48,10 +51,41 @@ test('真实接口导入导出及三种宽度视觉证据', async ({ page, baseU
     await page.getByRole('button', { name: '预检文件', exact: true }).click()
     await expect(panel.getByText(/预检内容：6 张卡片/)).toBeVisible()
     await panel.screenshot({ path: path.join(capture, `${width}-preview.png`) })
-    const confirm = page.getByRole('button', { name: '确认导入新卡片' })
+    let confirm = page.getByRole('button', { name: '确认导入新卡片' })
+    if (width !== 320) {
+      const create = width === 390
+      await panel.getByLabel('导入模式').selectOption(create ? 'new' : 'existing')
+      confirm = panel.getByRole('button', {
+        name: create ? '确认导入并新建合集' : '确认导入并追加',
+      })
+      await expect(confirm).toBeDisabled()
+      if (!create) {
+        await expect(panel.getByRole('button', { name: '预检文件' })).toBeDisabled()
+        await panel.getByLabel('目标合集').selectOption({ label: '主动回忆学习手册（6 张）' })
+      }
+      await panel.getByRole('button', { name: '预检文件' }).click()
+      await expect(panel.getByText(/「主动回忆学习手册」/)).toBeVisible()
+      for (const size of [320, 390, 1280]) {
+        await page.setViewportSize({ width: size, height: size === 1280 ? 900 : 844 })
+        await panel.screenshot({
+          path: path.join(capture, `${size}-${create ? 'new' : 'existing'}.png`),
+        })
+      }
+      await page.setViewportSize({ width, height: width === 1280 ? 900 : 844 })
+    }
     await confirm.focus()
     await page.keyboard.press('Enter')
     await expect(panel.getByRole('status')).toContainText('导入成功：6 张卡片')
+    const listing = await (await page.request.get('/api/collections')).json()
+    expect(listing.total).toBe(width === 320 ? 0 : 1)
+    if (width !== 320) {
+      const result = await (
+        await page.request.get(`/api/collections/${listing.items[0].id}/items`)
+      ).json()
+      expect(result.items).toHaveLength(width === 390 ? 6 : 12)
+      expect(result.items[0].title).toBe('材料摘录')
+      if (width === 1280) expect(result.items[6].title).toBe('主动回忆')
+    }
     await panel.screenshot({ path: path.join(capture, `${width}-imported.png`) })
     await page.getByLabel('导出格式').selectOption('json')
     const download = page.waitForEvent('download')
@@ -63,8 +97,14 @@ test('真实接口导入导出及三种宽度视觉证据', async ({ page, baseU
     await expect(panel.getByRole('status')).toContainText('完整导出已下载')
     await panel.screenshot({ path: path.join(capture, `${width}-exported.png`) })
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+    await panel.getByText('格式与说明').evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    await page.screenshot({ path: path.join(capture, `${width}-controls.png`) })
+    await panel.getByText('格式与说明').tap()
+    await expect(panel.getByText('下载示例', { exact: true })).toBeVisible()
+    await panel.getByText('格式与说明').tap()
     await expect(page.getByRole('button', { name: '开始新批次' })).toBeEnabled()
     await page.getByRole('button', { name: '开始新批次' }).click()
+    await panel.getByLabel('导入模式').selectOption('cards')
   }
   await page.getByLabel('导出格式').selectOption('zip')
   const zipDownload = page.waitForEvent('download')

@@ -95,6 +95,7 @@ def image_package():
     raw=json.loads(EXAMPLE.read_bytes())
     raw['assets']=[dict(key='image',path='media/image.png',sha256=hashlib.sha256(data).hexdigest(),bytes=len(data),mime_type='image/png')]
     raw['cards'][3]['attachments']=[dict(asset_key='image',caption='图注',alt_text='红图',creator_name='作者')]
+    raw['collection'].pop('card_keys')
     raw['cards'].append(dict(key='imageonly',kind='reference',title='共享图',attachments=[dict(asset_key='image')]))
     output=io.BytesIO()
     with zipfile.ZipFile(output,'w') as archive:
@@ -224,3 +225,66 @@ def test_import_batch_role_permissions():
     with psycopg.connect(os.environ['SELFLORE_TEST_APP_DSN']) as db:
         assert db.execute("SELECT has_table_privilege(current_user,'app.card_import_batches','SELECT,INSERT')").fetchone()==(True,)
         assert db.execute("SELECT has_table_privilege(current_user,'app.card_import_batches','UPDATE')").fetchone()==(False,)
+
+
+def test_collection_modes_and_retry():
+    http = account()
+    raw = EXAMPLE.read_bytes()
+    submit(http, raw)
+    assert http.get('/api/collections').json()['total'] == 0
+    preview = post(http, 'validate', raw, mode='new').json()
+    assert preview['collection_title'] == '主动回忆学习手册'
+    assert http.get('/api/collections').json()['total'] == 0
+    params = dict(mode='new', batch_id=str(uuid4()), expected_digest=preview['digest'])
+    assert post(http, 'import', raw, **dict(params, mode='cards')).status_code == 409
+    created = post(http, 'import', raw, **params).json()
+    assert post(http, 'import', raw, **params).json() == created
+    target = created['collection_id']
+    path = '/api/collections/' + target
+    assert http.get(path).json()['cover_color'] == 'clay'
+    original = [created['mapping'][k] for k in json.loads(raw)['collection']['card_keys']]
+    def ids():
+        return [i['id'] for i in http.get(path + '/items').json()['items']]
+    assert ids() == original
+    dest = dict(mode='existing', collection_id=target)
+    assert post(account('bob'), 'validate', raw, **dest).status_code == 404
+    preview = post(http, 'validate', raw, **dest).json()
+    params = dict(**dest, batch_id=str(uuid4()), expected_digest=preview['digest'],
+                  collection_revision=preview['collection_revision'])
+    result = post(http, 'import', raw, **params).json()
+    assert post(http, 'import', raw, **params).json() == result
+    assert ids() == original + [result['mapping'][c['key']] for c in json.loads(raw)['cards']]
+    assert post(http, 'import', raw, **dict(params, batch_id=str(uuid4()))).status_code == 409
+    assert len(http.get('/api/card-transfer/export?format=json').json()['cards']) == 18
+
+
+def test_collection_invalid_and_atomic(monkeypatch):
+    http = account()
+    raw = json.loads(EXAMPLE.read_bytes())
+    definition = raw.pop('collection')
+    assert post(http, 'validate', json.dumps(raw).encode(), mode='new').status_code == 422
+    assert post(http, 'validate', json.dumps(raw).encode(), mode='cards').status_code == 200
+    for order in [['qa'], ['qa'] * 6, ['missing', *definition['card_keys'][1:]]]:
+        raw['collection'] = dict(definition, card_keys=order)
+        assert post(http, 'validate', json.dumps(raw).encode(), mode='new').status_code == 422
+    raw['collection'] = definition
+    raw['cards'][0]['lifecycle'] = 'archived'
+    assert post(http, 'validate', json.dumps(raw).encode(), mode='new').status_code == 422
+    def reject(*args, **kwargs):
+        card_transfer.fail(409, 'conflict', 'conflict')
+    monkeypatch.setattr(card_transfer.collections, 'update_items', reject)
+    content = EXAMPLE.read_bytes()
+    digest = post(http, 'validate', content, mode='new').json()['digest']
+    assert post(http, 'import', content, mode='new', batch_id=str(uuid4()), expected_digest=digest).status_code == 409
+    assert http.get('/api/collections').json()['total'] == 0
+    assert http.get('/api/card-transfer/export?format=json').json()['cards'] == []
+
+
+def test_new_collection_zip_default_order(media):
+    http = account()
+    raw, _ = image_package()
+    digest = post(http, 'validate', raw, mode='new').json()['digest']
+    result = post(http, 'import', raw, mode='new', batch_id=str(uuid4()), expected_digest=digest).json()
+    items = http.get('/api/collections/' + result['collection_id'] + '/items').json()['items']
+    assert len(items) == 7 and items[-1]['id'] == result['mapping']['imageonly']
+    assert len(result['asset_mapping']) == 1

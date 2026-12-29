@@ -6,18 +6,23 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 from app.routers.workspace import Db, Owner
 from app.services.card_package import Package
-from app.services.card_transfer import import_package, export_package
+from app.services.card_transfer import import_package, export_package, preview_package
 from app.media_storage import MediaConfig, MediaError
 from app.repositories.workspace import fail
 
 router = APIRouter(prefix='/api/card-transfer')
 
+Mode = Annotated[Literal['cards', 'existing', 'new'], Form()]
+Target = Annotated[UUID | None, Form()]
+
+
 @router.post('/validate')
-def validate(owner: Owner, file: Annotated[UploadFile, File()]):
+def validate(db: Db, owner: Owner, file: Annotated[UploadFile, File()],
+             mode: Mode = 'cards', collection_id: Target = None):
     try:
         package = Package(file.file)
         try:
-            return JSONResponse(package.summary(), headers={'Cache-Control':'private, no-store'})
+            return JSONResponse(preview_package(db, owner, package, mode, collection_id), headers={'Cache-Control':'private, no-store'})
         finally:
             package.close()
     except (MediaError, OSError):
@@ -25,11 +30,13 @@ def validate(owner: Owner, file: Annotated[UploadFile, File()]):
 
 @router.post('/import')
 def import_cards(db: Db, owner: Owner, file: Annotated[UploadFile, File()],
-                 batch_id: Annotated[UUID, Form()], expected_digest: Annotated[str, Form(pattern=r'^[0-9a-f]{64}$')]):
+                 batch_id: Annotated[UUID, Form()], expected_digest: Annotated[str, Form(pattern=r'^[0-9a-f]{64}$')],
+                 mode: Mode = 'cards', collection_id: Target = None,
+                 collection_revision: Annotated[int | None, Form(ge=1)] = None):
     try:
         package = Package(file.file)
         try:
-            return JSONResponse(import_package(db,owner,package,batch_id,expected_digest),headers={'Cache-Control':'private, no-store'})
+            return JSONResponse(import_package(db,owner,package,batch_id,expected_digest,mode,collection_id,collection_revision),headers={'Cache-Control':'private, no-store'})
         finally:
             package.close()
     except (MediaError, OSError):

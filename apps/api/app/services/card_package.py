@@ -146,7 +146,7 @@ class Package:
             self.document = self.validate(parse_json(source.read_bytes()))
             if self.document.assets:
                 issue('assets', '含图片内容请使用ZIP包')
-        self.digest = hashlib.sha256(self.document.model_dump_json().encode()).hexdigest()
+        self.digest = hashlib.sha256(self.document.model_dump_json(exclude={'collection'} if self.document.collection is None else set()).encode()).hexdigest()
 
     def validate(self, raw):
         try:
@@ -166,6 +166,10 @@ class Package:
         asset_keys = [a.key for a in document.assets]
         if len(keys) != len(set(keys)):
             issue('cards', '卡片key重复')
+        if document.collection and document.collection.card_keys is not None:
+            order = document.collection.card_keys
+            if len(order) != len(keys) or set(order) != set(keys):
+                issue('collection.card_keys', '合集顺序必须包含每张卡片的 key 且各出现一次')
         if len(asset_keys) != len(set(asset_keys)) or len({a.path for a in document.assets}) != len(document.assets):
             issue('assets', '附件key或路径重复')
         mapping = {key: '00000000-0000-0000-0000-000000000001' for key in keys}

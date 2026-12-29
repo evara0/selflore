@@ -1,6 +1,6 @@
 # 卡片 JSON / ZIP 交换 v1
 
-这是卡片内容备份和迁移格式，不是全站灾备。包括全部类型、全部生命周期、正文、来源、标签、收藏、整理状态、清单隐藏列及完成时间、卡片关系和关联原图。不包括合集编排、账号资料、活动日志、复习历史／调度或未关联图片。导入只创建新卡，知识卡从新状态复习，原卡不会被覆盖。新 ID、编号、修订号与创建时间由目标系统分配。
+这是卡片内容备份和迁移格式，不是全站灾备。包括全部类型、全部生命周期、正文、来源、标签、收藏、整理状态、清单隐藏列及完成时间、卡片关系和关联原图。导出不包括合集编排、账号资料、活动日志、复习历史／调度或未关联图片。导入只创建新卡，知识卡从新状态复习，原卡不会被覆盖。新 ID、编号、修订号与创建时间由目标系统分配。
 
 ## 用 AI 生成
 
@@ -12,7 +12,7 @@ AI 生成内容仍需人工检查；来源收录不代表事实核验。
 
 ## 结构和语义
 
-- 顶层必填 `format`、`version`、`cards`；可选 `assets` 和只读 `export_info`。未知字段和未知版本拒绝，禁止重复 JSON 对象键和非有限数值。UTF-8，可带 BOM。
+- 顶层必填 `format`、`version`、`cards`；可选 `collection`、`assets` 和只读 `export_info`。未知字段和未知版本拒绝，禁止重复 JSON 对象键和非有限数值。UTF-8，可带 BOM。
 - 卡片 kind 为 knowledge/opinion/reference/memo。form 为 qa/cloze（仅知识）；memo_format 为 note/checklist（仅备忘）。完整字段类型与长度见 Schema；类型间互斥、填空和引用是额外的服务端语义校验。
 - 标签按 NFKC 和去首尾空白规范化，复用本人同名标签，最多30个；大小写和内部空白有区别。
 - `processing_state` 默认 inbox，可选 organized；`is_bookmarked` 默认 false；`lifecycle` 默认 active，可选 archived/trashed。归档和回收站卡也会被完整导出。
@@ -21,6 +21,20 @@ AI 生成内容仍需人工检查；来源收录不代表事实核验。
 - 资料至少有摘录或实际图片。attachments 元素含 asset_key、caption、alt_text、creator_name；每卡最多10张。图片资产只通过 ZIP 导入；不会联网下载来源或 Markdown 图片。
 - ZIP 根目录为 `manifest.json`，格式与JSON相同；仅允许已声明的 `media/<key>.png|jpg|webp` 原图成员。assets 含 key、path、sha256（小写64位）、bytes、mime_type。共享原图仅一份；缩略图在目标重建。拒绝缺图、坏图、重复成员、链接、目录穿越、加密或额外成员。
 - `export_info` 包含 generated_at、scope、card_count、excluded，描述此次完整导出，不改变目标账号身份。
+
+## 选择导入模式
+
+在“我的”选择文件和模式，再预检。示例文件可用于三种模式。每次均创建新卡，不匹配已有卡片。导入合集时文件必须非空，所有卡片都处于 active 状态。
+
+- 仅导入卡片（默认 mode=cards）不创建合集，也不应用文件中的合集顺序。
+- 导入到已有合集（mode=existing）选择本人可用的合集，按 cards 数组顺序追加，保留原成员。预检和确认均提交 collection_id，确认时再原样提交预检返回的 collection_revision。合集变动后须重新预检。
+- 导入完整合集（mode=new）按文件顶层 collection 创建一个新合集，同名也不覆盖。仅此模式使用文件中的合集信息。
+
+给 AI 的补充提示词如下。
+
+> 在顶层增加 collection 对象。填写 title（1–200字），可选 description_md（最多64 KiB）、cover_style（curve、lines 或 radial）、cover_color（sage 或 clay）。按阅读顺序将每张卡片的 key 恰好一次写入 card_keys 数组，省略此数组则沿用 cards 顺序。所有卡片使用 active，不提供数据库 ID、置顶或收藏设置。
+
+JSON 和 ZIP 的 manifest.json 使用相同规则。模式为 multipart 表单字段，预检和确认须一致。切换模式或目标后重新预检并使用新批次。合集模式预检返回 collection_title，成功返回 collection_id 和 collection_title。合集及成员与卡片一起提交或回滚。普通导出仍只包含卡片和关联资源。
 
 ## 使用和 API
 

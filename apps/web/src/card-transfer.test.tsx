@@ -102,3 +102,42 @@ test('导出范围和含图提示可见，默认ZIP，JSON失败不显示成功'
   await waitFor(() => expect(screen.getByRole('status').textContent).toContain('请选择ZIP'))
   expect(screen.queryByText('完整导出已下载。请妥善保存文件。')).toBeNull()
 })
+
+test('已有合集切换目标会清除预检且提交携带修订', async () => {
+  const fetcher = vi.fn().mockImplementation(async (url: string, options: RequestInit) => {
+    if (url.includes('/collections?'))
+      return json({
+        total: 2,
+        items: ['甲', '乙'].map((id) => ({ id, title: id, total_items: 1 })),
+      })
+    if (url.endsWith('/validate'))
+      return json({
+        digest: 'b'.repeat(64),
+        card_count: 2,
+        asset_count: 0,
+        collection_title: (options.body as FormData).get('collection_id'),
+        collection_revision: 4,
+      })
+    return json({ card_count: 2, asset_count: 0, collection_title: '乙' })
+  })
+  vi.stubGlobal('fetch', fetcher)
+  mount()
+  choose()
+  fireEvent.change(screen.getByLabelText('导入模式'), { target: { value: 'existing' } })
+  await screen.findByText(/甲（/)
+  const select = screen.getByLabelText('目标合集')
+  fireEvent.change(select, { target: { value: '甲' } })
+  fireEvent.click(screen.getByText('预检文件'))
+  await screen.findByText(/追加到「甲」/)
+  fireEvent.change(select, { target: { value: '乙' } })
+  expect(screen.queryByText(/追加到「甲」/)).toBeNull()
+  expect((screen.getByText('确认导入并追加') as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.click(screen.getByText('预检文件'))
+  await screen.findByText(/追加到「乙」/)
+  fireEvent.click(screen.getByText('确认导入并追加'))
+  await screen.findByText(/已追加到「乙」/)
+  const body = fetcher.mock.calls.find(([url]) => url.endsWith('/import'))![1].body as FormData
+  expect(body.get('collection_revision')).toBe('4')
+  expect(body.get('collection_id')).toBe('乙')
+  expect(body.get('mode')).toBe('existing')
+})

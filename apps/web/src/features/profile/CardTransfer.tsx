@@ -1,9 +1,15 @@
 import { useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useIdentity } from '../../lib/workspace'
+import { useIdentity, useData, type Collection, type Page } from '../../lib/workspace'
 import './CardTransfer.css'
 
-type Preview = { digest: string; card_count: number; asset_count: number }
+type Preview = {
+  digest: string
+  card_count: number
+  asset_count: number
+  collection_title?: string
+  collection_revision?: number
+}
 type TransferError = { path: string; message: string; card_key?: string }
 
 function save(blob: Blob, name: string) {
@@ -29,6 +35,29 @@ export default function CardTransfer() {
   const pending = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
 
+  const [mode, setMode] = useState('cards')
+  const [target, setTarget] = useState('')
+  const [offset, setOffset] = useState(0)
+  const existing = mode === 'existing'
+  const choices = useData<Page<Collection>>(
+    `/collections?limit=50&offset=${offset}`,
+    existing && !guest && !completed,
+  )
+  const selected = choices.data?.items.find((item) => item.id === target)
+
+  function resetPreview() {
+    setPreview(undefined)
+    setErrors([])
+    setMessage('')
+    batch.current = crypto.randomUUID()
+  }
+
+  function changePage(next: number) {
+    setOffset(next)
+    setTarget('')
+    resetPreview()
+  }
+
   async function perform(action: 'validate' | 'import' | 'export') {
     if (!session || guest) {
       openLogin()
@@ -44,9 +73,12 @@ export default function CardTransfer() {
       if (action !== 'export') {
         if (!file) throw new Error('请先选择文件')
         body.set('file', file)
+        body.set('mode', mode)
+        if (existing) body.set('collection_id', target)
       }
       if (action === 'import') {
         if (!preview) throw new Error('请先预检文件')
+        if (existing) body.set('collection_revision', String(preview.collection_revision))
         body.set('batch_id', batch.current)
         body.set('expected_digest', preview.digest)
       }
@@ -63,7 +95,7 @@ export default function CardTransfer() {
         if (response.status === 401) window.dispatchEvent(new Event('session-expired'))
         const payload = await response.json().catch(() => ({}))
         setErrors(payload.detail?.errors || [])
-        if (action === 'validate') setPreview(undefined)
+        if (action === 'validate' || response.status === 409) setPreview(undefined)
         throw new Error(payload.detail?.message || `请求失败 (${response.status})`)
       }
       if (action === 'export') {
@@ -76,7 +108,12 @@ export default function CardTransfer() {
         const result = await response.json()
         setCompleted(true)
         setPreview(undefined)
-        setMessage(`导入成功：${result.card_count} 张卡片，${result.asset_count} 张图片。`)
+        const destination = result.collection_title
+          ? `${existing ? '已追加到' : '已新建'}「${result.collection_title}」。`
+          : ''
+        setMessage(
+          `导入成功：${result.card_count} 张卡片，${result.asset_count} 张图片。${destination}`,
+        )
         await cache.invalidateQueries()
       }
     } catch (error) {
@@ -92,6 +129,74 @@ export default function CardTransfer() {
       <h2>卡片导入与导出</h2>
       <h3>批量导入</h3>
       <label>
+        导入模式
+        <select
+          value={mode}
+          disabled={busy || completed}
+          onChange={(event) => {
+            setMode(event.target.value)
+            changePage(0)
+          }}
+        >
+          <option value="cards">仅导入卡片</option>
+          <option value="existing">导入到已有合集</option>
+          <option value="new">导入完整合集</option>
+        </select>
+      </label>
+      {existing && !completed && (
+        <>
+          {guest ? (
+            <button onClick={openLogin}>登录后选择合集</button>
+          ) : choices.isError ? (
+            <button onClick={() => void choices.refetch()}>加载失败，重试获取合集</button>
+          ) : choices.data?.total === 0 ? (
+            <p>暂无可用合集，请先创建合集或选择“导入完整合集”。</p>
+          ) : (
+            <label>
+              目标合集
+              <select
+                disabled={busy || !choices.data}
+                value={selected?.id ?? ''}
+                onChange={(event) => {
+                  setTarget(event.target.value)
+                  resetPreview()
+                }}
+              >
+                <option value="">{choices.isLoading ? '正在加载…' : '请选择合集'}</option>
+                {choices.data?.items.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.title}（{item.total_items} 张）
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {(offset > 0 || (choices.data?.total ?? 0) > 50) && (
+            <div className="transfer-actions">
+              <button disabled={busy || !offset} onClick={() => changePage(offset - 50)}>
+                上一页
+              </button>
+              <button
+                disabled={busy || offset + 50 >= (choices.data?.total ?? 0)}
+                onClick={() => changePage(offset + 50)}
+              >
+                下一页
+              </button>
+            </div>
+          )}
+          <p>按文件中的卡片顺序追加到合集末尾，保留已有内容。</p>
+        </>
+      )}
+      {mode === 'new' && (
+        <p>
+          按文件中的 collection 定义新建合集并保留阅读顺序。
+          <a href="/api/card-transfer/example" download="selflore-example.json">
+            下载合集示例
+          </a>
+        </p>
+      )}
+      {mode !== 'cards' && !completed && <p>合集只接受未归档且未移入回收站的卡片。</p>}
+      <label>
         JSON或ZIP文件
         <input
           ref={fileInput}
@@ -100,11 +205,8 @@ export default function CardTransfer() {
           disabled={busy}
           onChange={(event) => {
             setFile(event.target.files?.[0])
-            setPreview(undefined)
-            setErrors([])
-            setMessage('')
+            resetPreview()
             setCompleted(false)
-            batch.current = crypto.randomUUID()
           }}
         />
       </label>
@@ -113,18 +215,26 @@ export default function CardTransfer() {
         <p>
           预检内容：{preview.card_count} 张卡片，{preview.asset_count}{' '}
           张图片。确认后新增，不覆盖已有卡片。
+          {preview.collection_title && (
+            <strong>
+              {existing ? '追加到' : '新建合集'}「{preview.collection_title}」
+            </strong>
+          )}
         </p>
       )}
       <div className="transfer-actions">
-        <button disabled={busy || !file || completed} onClick={() => void perform('validate')}>
+        <button
+          disabled={busy || !file || completed || (existing && !selected)}
+          onClick={() => void perform('validate')}
+        >
           预检文件
         </button>
         <button
           className="primary"
-          disabled={busy || !preview || completed}
+          disabled={busy || !preview || completed || (existing && !selected)}
           onClick={() => void perform('import')}
         >
-          确认导入新卡片
+          {existing ? '确认导入并追加' : mode === 'new' ? '确认导入并新建合集' : '确认导入新卡片'}
         </button>
         {completed && (
           <button
@@ -138,20 +248,6 @@ export default function CardTransfer() {
             开始新批次
           </button>
         )}
-      </div>
-      <h3>完整导出</h3>
-      <p>包含归档和回收站中的卡片。</p>
-      <div className="transfer-actions">
-        <label>
-          导出格式
-          <select value={format} disabled={busy} onChange={(e) => setFormat(e.target.value)}>
-            <option value="zip">ZIP（推荐，包含原图）</option>
-            <option value="json">JSON（仅无图片内容）</option>
-          </select>
-        </label>
-        <button disabled={busy} onClick={() => void perform('export')}>
-          导出全部卡片
-        </button>
       </div>
       <p role="status" aria-live="polite">
         {busy ? '正在处理，请稍候…' : message}
@@ -169,6 +265,20 @@ export default function CardTransfer() {
           ))}
         </ul>
       )}
+      <h3>完整导出</h3>
+      <p>包含归档和回收站中的卡片。</p>
+      <div className="transfer-actions">
+        <label>
+          导出格式
+          <select value={format} disabled={busy} onChange={(e) => setFormat(e.target.value)}>
+            <option value="zip">ZIP（推荐，包含原图）</option>
+            <option value="json">JSON（仅无图片内容）</option>
+          </select>
+        </label>
+        <button disabled={busy} onClick={() => void perform('export')}>
+          导出全部卡片
+        </button>
+      </div>
       <details className="transfer-help">
         <summary>格式与说明</summary>
         <div className="transfer-links">

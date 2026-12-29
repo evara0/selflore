@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 from pydantic import Field, create_model, model_validator, field_validator
-from app.schemas.workspace import Input, CardContent
+from app.schemas.workspace import Input, CardContent, CollectionContent
 
 MAX_CARDS = 2000
 MAX_JSON = 32 * 1024 * 1024
@@ -76,7 +76,15 @@ class ExportInfo(Input):
     card_count: int = Field(ge=0)
     excluded: list[str]
 
+class TransferCollection(CollectionContent):
+    # Personal preferences stay on the destination account.
+    is_pinned: Literal[False] = False
+    is_favorite: Literal[False] = False
+    card_keys: list[Key] | None = Field(default=None, min_length=1, max_length=MAX_CARDS)
+
+
 class TransferDocument(Input):
+    collection: TransferCollection | None = None
     format: Literal['selflore.cards']
     version: Literal[1]
     cards: list[TransferCard] = Field(max_length=MAX_CARDS)

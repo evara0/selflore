@@ -10,10 +10,10 @@ from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
 import zipfile
 from psycopg.types.json import Jsonb
-from app.repositories.workspace import one, many, run, fail
-from app.schemas.workspace import CardContent
+from app.repositories.workspace import one, many, run, fail, owned
+from app.schemas.workspace import CardContent, CollectionCreate
 from app.schemas.card_transfer import MAX_CARDS, MAX_JSON, MAX_ARCHIVE, EXCLUDED, TransferDocument
-from app.services import cards, memos
+from app.services import cards, memos, collections
 from app.services.card_package import rewrite, TEXT_FIELDS, issue
 from app.media_storage import safe_path, file_hash
 
@@ -39,9 +39,45 @@ def recover_attempt(db, owner, batch_id, config):
     return root, journal
 
 
-def import_package(db, owner, package, batch_id, expected_digest):
-    if package.digest != expected_digest:
-        fail(409, 'preview_changed', '文件已改变，请重新预检')
+def destination_digest(package, mode, collection_id, revision):
+    if mode != 'existing' and (collection_id is not None or revision is not None):
+        issue('collection_id', '仅追加模式可指定已有合集')
+    if mode == 'cards':
+        return package.digest
+    if mode == 'existing' and (collection_id is None or revision is None):
+        issue('collection_id', '请选择目标合集并重新预检')
+    if mode == 'new' and not package.document.collection:
+        issue('collection', '新建合集需要文件中的 collection 定义，请参考下载示例')
+    if not package.document.cards or any(c.lifecycle != 'active' for c in package.document.cards):
+        issue('cards', '导入合集需要至少一张卡片，且不能包含归档或回收站卡片')
+    return cards.digest([package.digest, mode, str(collection_id), revision])
+
+
+def active_collection(db, owner, entity, *, lock=False):
+    row = owned(db, 'collections', owner, entity, lock=lock)
+    if row['lifecycle'] != 'active':
+        fail(409, 'unavailable', '合集不可用，请重新选择')
+    return row
+
+
+def preview_package(db, owner, package, mode, collection_id):
+    summary = package.summary()
+    revision = None
+    if mode == 'existing' and collection_id:
+        row = active_collection(db, owner, collection_id)
+        revision = row['revision']
+        summary.update(collection_title=row['title'], collection_revision=revision)
+    summary['digest'] = destination_digest(package, mode, collection_id, revision)
+    if mode == 'new':
+        summary['collection_title'] = package.document.collection.title
+    return summary
+
+
+def import_package(db, owner, package, batch_id, expected_digest, mode='cards',
+                   collection_id=None, collection_revision=None):
+    digest = destination_digest(package, mode, collection_id, collection_revision)
+    if digest != expected_digest:
+        fail(409, 'preview_changed', '文件或导入目标已改变，请重新预检')
     document = package.document
     # Authentication reads precede this service; start an actual outer transaction.
     db.commit()
@@ -50,9 +86,13 @@ def import_package(db, owner, package, batch_id, expected_digest):
         one(db, 'SELECT pg_advisory_xact_lock(%s)', (lock,))
         old = one(db, 'SELECT digest,result FROM app.card_import_batches WHERE owner_id=%s AND batch_id=%s', (owner,batch_id))
         if old:
-            if old['digest'] != package.digest:
+            if old['digest'] != digest:
                 fail(409, 'batch_conflict', '批次标识已用于不同内容')
             return old['result']
+        if mode == 'existing':
+            row = active_collection(db, owner, collection_id, lock=True)
+            if row['revision'] != collection_revision:
+                fail(409, 'revision_conflict', '合集已更新，请重新预检')
         identities = {c.key: uuid4() for c in document.cards}
         assets = {a.key: uuid4() for a in document.assets}
         item_ids = {c.key: {i.key: uuid4() for i in c.memo_items} for c in document.cards}
@@ -124,7 +164,18 @@ def import_package(db, owner, package, batch_id, expected_digest):
                       mapping={key:str(value) for key,value in identities.items()},
                       asset_mapping={key:str(value) for key,value in assets.items()},
                       item_mapping={key:{k:str(v) for k,v in values.items()} for key,values in item_ids.items()})
-        run(db,'INSERT INTO app.card_import_batches(owner_id,batch_id,digest,result) VALUES(%s,%s,%s,%s)',(owner,batch_id,package.digest,Jsonb(result)))
+        if mode != 'cards':
+            order = list(identities)
+            if mode == 'new':
+                definition = document.collection
+                order = definition.card_keys or order
+                created = collections.create(db, owner, CollectionCreate(
+                    client_request_id=uuid4(), **definition.model_dump(exclude={'card_keys'})))
+                collection_id, collection_revision = created['id'], created['revision']
+            target = collections.update_items(db, owner, collection_id, collection_revision,
+                                              add=[identities[key] for key in order])
+            result.update(collection_id=str(collection_id), collection_title=target['title'])
+        run(db,'INSERT INTO app.card_import_batches(owner_id,batch_id,digest,result) VALUES(%s,%s,%s,%s)',(owner,batch_id,digest,Jsonb(result)))
     return result
 
 
@@ -167,7 +218,7 @@ def export_package(db, owner, format, config):
             entries.append(entry)
         document = TransferDocument.model_validate(dict(format='selflore.cards',version=1,cards=entries,assets=assets,
             export_info=dict(generated_at=datetime.now(timezone.utc),card_count=count,excluded=EXCLUDED)))
-        raw = document.model_dump_json(indent=2).encode()
+        raw = document.model_dump_json(indent=2, exclude={'collection'}).encode()
         if len(raw) > MAX_JSON or len(raw) + sum(a['bytes'] for a in assets) > MAX_ARCHIVE:
             fail(413,'transfer_limit','内容超过包限制，未生成部分备份')
         root = config.check() if assets else None

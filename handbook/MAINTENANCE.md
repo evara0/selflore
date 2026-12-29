@@ -78,4 +78,4 @@ SelfLore 是个人卡片笔记应用；功能与技术概览统一见[README](..
 
 ## 卡片内容导入与迁移
 
-“我的”→卡片导入与导出。格式、AI提示词、限制和恢复边界见[交换说明](docs/card-transfer/README.md)。需先独立应用0009迁移并重启API；文档下载文件在apps/api/app/transfer_docs，须和docs/card-transfer同步（在apps/api运行uv run python -m app.card_transfer_docs），测试核对字节一致性。前端重建后生效。ZIP包含关联原图；JSON仅适用于无图片内容。卡片内容包不保留合集结构和复习历史，全站灾备继续使用数据库／媒体备份。失败的媒体尝试由运维目录transfer摘要JSON跟踪，同批次重试只清理未登记尝试；不要删除ready文件。此次未发布或迁移真实业务库。
+“我的”→卡片导入与导出。格式、AI提示词、限制和恢复边界见[交换说明](../docs/card-transfer/README.md)。需先独立应用0009迁移并重启API；文档下载文件在apps/api/app/transfer_docs，须和docs/card-transfer同步（在apps/api运行uv run python -m app.card_transfer_docs），测试核对字节一致性。前端重建后生效。ZIP包含关联原图；JSON仅适用于无图片内容。批量导入可仅创建卡片、追加至已有合集，或按文件内的 collection 新建完整合集。导出不保留合集结构和复习历史，全站灾备继续使用数据库／媒体备份。失败的媒体尝试由运维目录transfer摘要JSON跟踪，同批次重试只清理未登记尝试；不要删除ready文件。此次未发布或迁移真实业务库。

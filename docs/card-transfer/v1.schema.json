@@ -396,6 +396,77 @@
       "title": "TransferCard",
       "type": "object"
     },
+    "TransferCollection": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "description_md": {
+          "default": "",
+          "maxLength": 65536,
+          "title": "Description Md",
+          "type": "string"
+        },
+        "cover_style": {
+          "default": "curve",
+          "enum": [
+            "curve",
+            "lines",
+            "radial"
+          ],
+          "title": "Cover Style",
+          "type": "string"
+        },
+        "cover_color": {
+          "default": "sage",
+          "enum": [
+            "sage",
+            "clay"
+          ],
+          "title": "Cover Color",
+          "type": "string"
+        },
+        "is_favorite": {
+          "const": false,
+          "default": false,
+          "title": "Is Favorite",
+          "type": "boolean"
+        },
+        "is_pinned": {
+          "const": false,
+          "default": false,
+          "title": "Is Pinned",
+          "type": "boolean"
+        },
+        "card_keys": {
+          "anyOf": [
+            {
+              "items": {
+                "pattern": "^[A-Za-z0-9_-]{1,80}$",
+                "type": "string"
+              },
+              "maxItems": 2000,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Card Keys"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "title": "TransferCollection",
+      "type": "object"
+    },
     "TransferItem": {
       "additionalProperties": false,
       "properties": {
@@ -457,6 +528,17 @@
   },
   "additionalProperties": false,
   "properties": {
+    "collection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TransferCollection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "format": {
       "const": "selflore.cards",
       "title": "Format",
